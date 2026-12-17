@@ -31,9 +31,9 @@
     const title = getConversationTitle();
 
     // Find all message containers
-    const messageElements = document.querySelectorAll(
+    const messageElements = Array.from(document.querySelectorAll(
       '[data-message-author-role="user"], [data-message-author-role="assistant"]'
-    );
+    )).filter(el => !el.closest("nav, aside, [role='navigation']"));
 
     if (messageElements.length === 0) {
       // Try alternative selectors (older ChatGPT versions)
@@ -244,8 +244,18 @@
       ".agent-turn",          // Agent conversation turns
     ];
 
+    // Only search inside the chat area — never the sidebar/nav (chat history,
+    // "New chat", "Library", etc. would otherwise be captured as messages).
+    const chatRoot = document.querySelector("main") || document.querySelector('[role="main"]');
+    if (!chatRoot) {
+      return { title: title || "ChatGPT Conversation", model: "ChatGPT", messages: [],
+        platform: "chatgpt", method: "dom-failed", exportTimestamp: new Date().toISOString(),
+        error: "Could not find the ChatGPT chat area on the page." };
+    }
+
     for (const selector of altSelectors) {
-      const elements = document.querySelectorAll(selector);
+      const elements = Array.from(chatRoot.querySelectorAll(selector))
+        .filter(el => !el.closest("nav, aside, header, [role='navigation']"));
       if (elements.length === 0) continue;
 
       console.log(`[CB] ChatGPT DOM: Fallback selector "${selector}" found ${elements.length} elements`);
@@ -285,9 +295,7 @@
     }
 
     // Fallback 2: Try the main chat area and extract all text
-    const mainArea = document.querySelector("main") ||
-                     document.querySelector('[role="main"]') ||
-                     document.querySelector(".flex-1.overflow-hidden");
+    const mainArea = chatRoot;
 
     if (mainArea) {
       const text = mainArea.innerText || "";
@@ -321,10 +329,26 @@
 
   /* ── API-based Fallback (last resort) ────────────────────── */
 
+  async function fetchFromAPIDirect(convId) {
+    // ChatGPT's backend-api needs an Authorization: Bearer token. Without it
+    // the endpoint answers 404, which is why earlier versions gave up on it.
+    const headers = await apiHeaders();
+
+    const resp = await fetch(`/backend-api/conversation/${convId}`, { credentials: "include", headers });
+    if (!resp.ok) throw new Error(`backend-api returned ${resp.status}`);
+    return resp.json();
+  }
+
   async function fetchFromAPI() {
     const convId = CBCommon.getConversationId();
     if (!convId) {
       throw new Error("No conversation found. Please open a ChatGPT chat first.");
+    }
+
+    try {
+      return await fetchFromAPIDirect(convId);
+    } catch (e) {
+      console.log("[CB] ChatGPT: direct API fetch failed, trying background:", e.message);
     }
 
     console.log(`[CB] ChatGPT: Trying API fallback for ${convId}`);
@@ -353,7 +377,233 @@
     });
   }
 
-  function parseAPIResponse(apiData) {
+  /* ── Rich API parser (active branch, images, attachments, reasoning) ── */
+
+  let cachedToken = null;
+  async function getAccessToken() {
+    if (cachedToken) return cachedToken;
+    const r = await fetch("/api/auth/session", { credentials: "include" });
+    if (!r.ok) throw new Error(`auth/session returned ${r.status}`);
+    const j = await r.json();
+    if (!j || !j.accessToken) throw new Error("No ChatGPT access token — are you logged in?");
+    cachedToken = j.accessToken;
+    return cachedToken;
+  }
+
+  async function apiHeaders() {
+    const h = { "Accept": "application/json", "Authorization": `Bearer ${await getAccessToken()}` };
+    const did = (document.cookie.match(/(?:^|;\s*)oai-did=([^;]+)/) || [])[1];
+    if (did) h["oai-device-id"] = decodeURIComponent(did);
+    return h;
+  }
+
+  function fileIdFromPointer(ptr) {
+    return (ptr || "").replace(/^[a-z-]+:\/\//i, "");
+  }
+
+  // Resolve a file id to a short-lived signed URL
+  async function getDownloadUrl(fileId, convId) {
+    const headers = await apiHeaders();
+    const candidates = [
+      `/backend-api/files/download/${fileId}?conversation_id=${encodeURIComponent(convId || "")}&inline=false`,
+      `/backend-api/files/${fileId}/download`
+    ];
+    for (const url of candidates) {
+      try {
+        const r = await fetch(url, { credentials: "include", headers });
+        if (!r.ok) continue;
+        const j = await r.json();
+        if (j && j.download_url) return j.download_url;
+      } catch (e) { /* try next */ }
+    }
+    return null;
+  }
+
+  // Download an image and re-encode it as a compact data URI (max 1280px),
+  // so the exported Markdown stays self-contained after signed URLs expire.
+  async function imageToDataUri(url) {
+    const sameOrigin = url.startsWith("/") || url.startsWith(location.origin);
+    const r = await fetch(url, sameOrigin ? { credentials: "include", headers: await apiHeaders() } : {});
+    if (!r.ok) throw new Error(`image fetch ${r.status}`);
+    const blob = await r.blob();
+    const bmp = await createImageBitmap(blob);
+    const MAX = 1280;
+    const scale = Math.min(1, MAX / Math.max(bmp.width, bmp.height));
+    const w = Math.round(bmp.width * scale), h = Math.round(bmp.height * scale);
+    const canvas = new OffscreenCanvas(w, h);
+    canvas.getContext("2d").drawImage(bmp, 0, 0, w, h);
+    const out = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.85 });
+    return await new Promise((res, rej) => {
+      const fr = new FileReader();
+      fr.onload = () => res(fr.result);
+      fr.onerror = rej;
+      fr.readAsDataURL(out);
+    });
+  }
+
+  async function renderImage(part, convId, label) {
+    const fileId = fileIdFromPointer(part.asset_pointer);
+    const dims = part.width && part.height ? ` · ${part.width}×${part.height}` : "";
+    const alt = label || "Image";
+    try {
+      const url = await getDownloadUrl(fileId, convId);
+      if (url) {
+        try {
+          return `![${alt}](${await imageToDataUri(url)})`;
+        } catch (e) {
+          return `![${alt}](${url})\n*(link expires — open soon to save it)*`;
+        }
+      }
+    } catch (e) { /* fall through */ }
+    return `🖼️ **${alt}**${dims} *(could not be downloaded)*`;
+  }
+
+  // Strip ChatGPT's private-use citation markers and UI pseudo-tags
+  function cleanText(text, msg) {
+    let t = text;
+    const refs = msg.metadata?.content_references || [];
+    // Replace longest matches first so nested markers resolve correctly
+    for (const ref of [...refs].sort((a, b) => (b.matched_text || "").length - (a.matched_text || "").length)) {
+      if (!ref.matched_text) continue;
+      let rep = "";
+      if (ref.type === "grouped_webpages" && ref.items?.length) {
+        rep = " " + ref.items.map(i => `[${i.attribution || i.title || "source"}](${i.url})`).join(" ");
+      } else if (ref.safe_urls?.length && ref.type !== "sources_footnote") {
+        rep = ` [source](${ref.safe_urls[0]})`;
+      } else if (typeof ref.alt === "string") {
+        rep = ref.alt;
+      }
+      t = t.split(ref.matched_text).join(rep);
+    }
+    t = t.replace(/\ue200[^\ue201]*\ue201/g, "");          // leftover citation markers
+    t = t.replace(/[\ue200-\ue2ff]/g, "");
+    t = t.replace(/[ \t]+( \[)/g, "$1");                    // no double space before inserted links
+    t = t.replace(/<badge\b[^>]*>([\s\S]*?)<\/badge>/gi, "**[$1]**");
+    return t.trim();
+  }
+
+  async function parseActiveBranch(apiData) {
+    const mapping = apiData.mapping;
+    const convId = apiData.conversation_id || apiData.id || CBCommon.getConversationId();
+    const chain = [];
+    let id = apiData.current_node;
+    const seen = new Set();
+    while (id && mapping[id] && !seen.has(id)) {
+      seen.add(id);
+      chain.push(mapping[id]);
+      id = mapping[id].parent;
+    }
+    chain.reverse();
+
+    const out = [];
+    for (const node of chain) {
+      const msg = node.message;
+      if (!msg || !msg.content) continue;
+      const author = msg.author?.role;
+      if (author === "system") continue;
+      if (msg.metadata?.is_visually_hidden_from_conversation) continue;
+
+      const ct = msg.content.content_type;
+      const role = author === "user" ? "user" : "assistant";
+      const entry = { role, content: "", timestamp: msg.create_time ? new Date(msg.create_time * 1000).toISOString() : null };
+      const pieces = [];
+
+      // Reasoning ("thinking") from o-series / GPT-5 thinking models
+      if (ct === "thoughts") {
+        const th = (msg.content.thoughts || []).map(x => (x.summary ? `**${x.summary}**\n` : "") + (x.content || "")).join("\n\n").trim();
+        if (th) out.push({ role: "assistant", content: "", thinking: th, timestamp: entry.timestamp });
+        continue;
+      }
+      if (ct === "reasoning_recap") continue;
+
+      // Tool messages only matter when they carry an image (image generation)
+      if (author === "tool") {
+        const imgs = (msg.content.parts || []).filter(p => p && p.content_type === "image_asset_pointer");
+        if (!imgs.length) continue;
+        for (const p of imgs) pieces.push(await renderImage(p, convId, "Generated image"));
+        out.push({ ...entry, role: "assistant", content: pieces.join("\n\n") });
+        continue;
+      }
+
+      if (ct === "code" && msg.content.text) {
+        // Assistant-written tool input (e.g. python) — show as a tool call
+        entry.tools = [{ name: msg.recipient || "code", input: msg.content.text }];
+      } else if (ct === "text" || ct === "multimodal_text") {
+        for (const part of msg.content.parts || []) {
+          if (typeof part === "string") {
+            if (part.trim()) pieces.push(cleanText(part, msg));
+          } else if (part && part.content_type === "image_asset_pointer") {
+            pieces.push(await renderImage(part, convId, role === "user" ? "Uploaded image" : "Image"));
+          } else if (part && part.text) {
+            pieces.push(cleanText(part.text, msg));
+          }
+        }
+      } else {
+        continue;
+      }
+
+      // Non-image attachments (PDFs, docs, etc.)
+      const atts = (msg.metadata?.attachments || []).filter(a => !(a.mime_type || "").startsWith("image/"));
+      for (const a of atts) {
+        const size = a.size ? ` · ${(a.size / 1024).toFixed(1)} KB` : "";
+        pieces.unshift(`📎 **${a.name || "Attachment"}**${a.mime_type ? ` (${a.mime_type})` : ""}${size}`);
+      }
+
+      entry.content = pieces.filter(Boolean).join("\n\n").trim();
+      if (entry.content || entry.tools) out.push(entry);
+    }
+
+    // Merge consecutive assistant pieces (thinking → generated image → text) into one turn
+    const merged = [];
+    for (const m of out) {
+      const prev = merged[merged.length - 1];
+      if (prev && prev.role === "assistant" && m.role === "assistant") {
+        if (m.thinking) prev.thinking = [prev.thinking, m.thinking].filter(Boolean).join("\n\n");
+        if (m.content) prev.content = [prev.content, m.content].filter(Boolean).join("\n\n");
+        if (m.tools) prev.tools = [...(prev.tools || []), ...m.tools];
+        if (m.timestamp) prev.timestamp = m.timestamp;
+      } else {
+        merged.push({ ...m });
+      }
+    }
+    return merged.filter(m => m.content || m.thinking || m.tools);
+  }
+
+  // Find the active leaf when the API omits current_node: start at the root
+  // and keep following the newest (last) child.
+  function findActiveLeaf(mapping) {
+    const ids = Object.keys(mapping);
+    let id = ids.find(k => !mapping[k].parent || !mapping[mapping[k].parent]) || ids[0];
+    const seen = new Set();
+    while (id && mapping[id] && !seen.has(id)) {
+      seen.add(id);
+      const kids = (mapping[id].children || []).filter(c => mapping[c]);
+      if (!kids.length) return id;
+      id = kids[kids.length - 1];
+    }
+    return id;
+  }
+
+  async function parseAPIResponse(apiData) {
+    console.log("[CB] ChatGPT API keys:", Object.keys(apiData || {}).join(", "));
+    if (apiData && apiData.mapping && !(apiData.current_node && apiData.mapping[apiData.current_node])) {
+      apiData = { ...apiData, current_node: findActiveLeaf(apiData.mapping) };
+    }
+    if (apiData.current_node && apiData.mapping && apiData.mapping[apiData.current_node]) {
+      return {
+        title: apiData.title || "Untitled Conversation",
+        model: apiData.default_model_slug || apiData.model_slug || "ChatGPT",
+        messages: await parseActiveBranch(apiData),
+        rawNodeCount: Object.keys(apiData.mapping).length,
+        platform: "chatgpt",
+        method: "api",
+        exportTimestamp: new Date().toISOString()
+      };
+    }
+    return parseAPIResponseLegacy(apiData);
+  }
+
+  function parseAPIResponseLegacy(apiData) {
     const title = apiData.title || apiData.name || "Untitled Conversation";
     const model = apiData.model || apiData.current_model || apiData.model_slug || "ChatGPT";
     const mapping = apiData.mapping || {};
@@ -416,7 +666,18 @@
   // DOM first (reliable), API second (may fail with 404)
 
   async function captureConversation() {
-    // Try DOM scraping first
+    // Try the API first: it returns the full conversation (not only what is rendered)
+    try {
+      const apiData = await fetchFromAPI();
+      const parsed = await parseAPIResponse(apiData);
+      if (parsed.messages.length > 0) {
+        console.log(`[CB] ChatGPT: API capture succeeded — ${parsed.messages.length} messages`);
+        return parsed;
+      }
+    } catch (apiErr) {
+      console.log("[CB] ChatGPT: API capture failed, falling back to DOM:", apiErr.message);
+    }
+
     const domResult = scrapeFromDOM();
 
     if (domResult.messages && domResult.messages.length >= 2) {
@@ -424,18 +685,6 @@
       return domResult;
     }
 
-    // DOM found 0-1 messages — try API as fallback
-    console.log("[CB] ChatGPT: DOM extraction found insufficient messages, trying API fallback...");
-    try {
-      const apiData = await fetchFromAPI();
-      const parsed = parseAPIResponse(apiData);
-      if (parsed.messages.length >= 2) {
-        console.log(`[CB] ChatGPT: API fallback succeeded — ${parsed.messages.length} messages`);
-        return parsed;
-      }
-    } catch (apiErr) {
-      console.log("[CB] ChatGPT: API fallback also failed:", apiErr.message);
-    }
 
     // If DOM found at least something, return it (even if just 1 message)
     if (domResult.messages && domResult.messages.length > 0) {
@@ -488,5 +737,5 @@
     }
   });
 
-  console.log("[Context Bridge v4.0.4] ChatGPT scraper loaded (DOM-first mode).");
+  console.log("[Context Bridge v5.1] ChatGPT scraper loaded (API-first, images + cleanup).");
 })();
