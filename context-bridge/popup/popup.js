@@ -1,355 +1,236 @@
 /**
- * Context Bridge — Popup Controller (v4)
- * Flow: Detect platform (Claude / ChatGPT) → Capture → Export
- * Supports: Claude and ChatGPT via internal API scraping.
+ * Context Bridge — Popup Controller (v5)
+ * Opens → detects the platform → captures automatically → one-click copy.
  */
 
 (() => {
   "use strict";
 
   const $ = (id) => document.getElementById(id);
-
   const el = {
-    statusCard: $("statusCard"),
-    statusIcon: $("statusIcon"),
-    statusTitle: $("statusTitle"),
-    statusSubtitle: $("statusSubtitle"),
-    btnCapture: $("btnCapture"),
-    captureIcon: $("captureIcon"),
-    captureText: $("captureText"),
-    captureHint: $("captureHint"),
-    resultsPanel: $("resultsPanel"),
-    resultsLabel: $("resultsLabel"),
-    resultsTitle: $("resultsTitle"),
-    statMessages: $("statMessages"),
-    statTools: $("statTools"),
-    statWords: $("statWords"),
-    btnExportMd: $("btnExportMd"),
-    btnExportCompact: $("btnExportCompact"),
-    btnExportJson: $("btnExportJson"),
-    btnTogglePreview: $("btnTogglePreview"),
-    previewContent: $("previewContent"),
-    loadingOverlay: $("loadingOverlay"),
+    versionPill: $("versionPill"),
+    platformIcon: $("platformIcon"),
+    chatTitle: $("chatTitle"),
+    chatMeta: $("chatMeta"),
+    stateBadge: $("stateBadge"),
+    loadingBox: $("loadingBox"),
     loadingText: $("loadingText"),
-    errorBox: $("errorBox"),
-    errorMsg: $("errorMsg")
+    noticeBox: $("noticeBox"),
+    noticeMsg: $("noticeMsg"),
+    btnRetry: $("btnRetry"),
+    readyBox: $("readyBox"),
+    statMessages: $("statMessages"),
+    statImages: $("statImages"),
+    statTokens: $("statTokens"),
+    btnCopy: $("btnCopy"),
+    copyLabel: $("copyLabel"),
+    btnMd: $("btnMd"),
+    btnJson: $("btnJson"),
+    btnPreview: $("btnPreview"),
+    previewBox: $("previewBox")
   };
 
-  let platform = null;      // "claude" | "chatgpt"
-  let captureData = null;  // last captured conversation data
+  const PLATFORMS = {
+    claude: { name: "Claude", letter: "C", target: "content-claude" },
+    chatgpt: { name: "ChatGPT", letter: "G", target: "content-chatgpt" }
+  };
 
-  // Local helpers (popup can't access content script globals like CBCommon)
+  let platform = null;
+  let tabId = null;
+  let captureData = null;
+  let copyText = "";
+
+  try { el.versionPill.textContent = "v" + chrome.runtime.getManifest().version; } catch (e) {}
+
+  /* ── Helpers ──────────────────────────────────────────────── */
+
   function sanitizeFilename(str) {
-    return (str || "untitled").toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 50).replace(/-$/, "");
+    return (str || "untitled").toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 50).replace(/^-|-$/g, "");
   }
 
-  /* ── Init ────────────────────────────────────────────────── */
-
-  async function init() {
-    await detectPlatform();
+  // Embedded images are huge base64 strings: useless (and costly) when pasted
+  // into another AI, so the copied text names them instead.
+  function stripEmbeddedImages(text) {
+    return text.replace(/!\[([^\]]*)\]\((?:data:[^)]+|https?:[^)]+)\)/g, (_, alt) => `[${alt || "Image"}]`);
   }
 
-  /* ── Platform Detection ───────────────────────────────────── */
-
-  async function detectPlatform() {
-    try {
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-
-      if (!tab || !tab.url || !tab.url.startsWith("http")) {
-        setStatus("error", "No page detected", "Navigate to Claude or ChatGPT");
-        return;
-      }
-
-      const url = tab.url;
-      const platformNames = { claude: "Claude", chatgpt: "ChatGPT" };
-
-      if (url.includes("claude.ai")) {
-        platform = "claude";
-      } else if (url.includes("chatgpt.com") || url.includes("chat.openai.com")) {
-        platform = "chatgpt";
-      } else {
-        platform = null;
-        setStatus("error", "Not supported", "Navigate to Claude or ChatGPT");
-        return;
-      }
-
-      // Check if content script is alive and has a conversation
-      try {
-        const ping = await sendToContentScript("ping");
-        if (ping && ping.alive) {
-          const hasConv = /([0-9a-f]{8}-[0-9a-f]{4}-)/i.test(url);
-          if (hasConv) {
-            setStatus("ready", platformNames[platform], "API mode — ready to capture");
-          } else {
-            setStatus("ready", platformNames[platform], "New chat — no conversation ID in URL");
-          }
-        } else {
-          const hasConv = /([0-9a-f]{8}-[0-9a-f]{4}-)/i.test(url);
-          if (hasConv) {
-            setStatus("ready", platformNames[platform], "API mode — ready to capture");
-          } else {
-            setStatus("ready", platformNames[platform], "Open a conversation first");
-          }
-        }
-      } catch (e) {
-        const hasConv = /([0-9a-f]{8}-[0-9a-f]{4}-)/i.test(url);
-        if (hasConv) {
-          setStatus("ready", platformNames[platform], "API mode — ready to capture");
-        } else {
-          setStatus("ready", platformNames[platform], "Open a conversation first");
-        }
-      }
-    } catch (err) {
-      setStatus("error", "Error", "Could not detect platform: " + err.message);
+  function countImages(data) {
+    let n = 0;
+    for (const m of data.messages || []) {
+      n += ((m.content || "").match(/!\[[^\]]*\]\(|🖼️/g) || []).length;
     }
+    return n;
   }
 
-  function setStatus(state, title, subtitle) {
-    el.statusCard.className = "status-card" + (state === "ready" ? " ready" : state === "error" ? " error" : "");
-    el.statusTitle.textContent = title;
-    el.statusSubtitle.textContent = subtitle;
-    el.btnCapture.disabled = state === "error";
-    el.captureHint.textContent = state === "error" ? "Navigate to a supported page" : "Click to fetch via internal API";
+  function formatCount(n) {
+    if (n >= 1000000) return (n / 1000000).toFixed(1) + "M";
+    if (n >= 1000) return (n / 1000).toFixed(1).replace(/\.0$/, "") + "k";
+    return String(n);
   }
 
-  /* ── Capture ───────────────────────────────────────────────── */
-
-  async function captureConversation() {
-    if (!platform) return;
-
-    const platformNames = { claude: "Claude", chatgpt: "ChatGPT" };
-
-    el.btnCapture.classList.add("loading");
-    el.btnCapture.disabled = true;
-    el.captureText.textContent = "Fetching...";
-    el.loadingOverlay.style.display = "flex";
-    el.loadingText.textContent = platform === "chatgpt"
-      ? "Contacting ChatGPT API..."
-      : `Contacting Claude API...`;
-    el.errorBox.style.display = "none";
-    el.resultsPanel.style.display = "none";
-
-    try {
-      const response = await sendToContentScript("scrape");
-
-      if (!response) {
-        showError("No response from content script. Please refresh the chat page and try again.");
-        return;
-      }
-
-      if (response.ok === false && response.error) {
-        showError(response.error);
-        return;
-      }
-
-      if (response.ok && response.data) {
-        captureData = response.data;
-
-        // If 0 messages but has debug info (API structure mismatch), show diagnostic
-        if (response.data.messages.length === 0 && response.data.debugInfo) {
-          showResults(response.data);
-          showToast("Captured 0 messages — check console (F12) for debug info", "warning");
-          // Also log to console from popup side
-          console.warn("[CB Popup] Debug info:", response.data.debugInfo);
-          if (response.data.rawResponseKeys) {
-            console.warn("[CB Popup] Response keys:", response.data.rawResponseKeys);
-          }
-          if (response.data.responseSnippet) {
-            console.log("[CB Popup] Response snippet:", response.data.responseSnippet);
-          }
-        } else {
-          showResults(response.data);
-          showToast(`Captured ${response.data.messages.length} messages!`, "success");
-        }
-      } else {
-        showError("Unexpected response from content script.");
-      }
-    } catch (err) {
-      showError("Capture failed: " + err.message);
-    } finally {
-      resetCaptureButton();
-      el.loadingOverlay.style.display = "none";
-    }
+  function show(section) {
+    el.loadingBox.classList.toggle("show", section === "loading");
+    el.noticeBox.classList.toggle("show", section === "notice" || section === "info");
+    el.noticeBox.classList.toggle("info", section === "info");
+    el.readyBox.classList.toggle("hidden", section !== "ready");
   }
 
-  function resetCaptureButton() {
-    el.btnCapture.classList.remove("loading");
-    el.btnCapture.disabled = !platform;
-    el.captureText.textContent = "Capture Conversation";
+  function setCard(title, meta, state, stateText) {
+    el.chatTitle.textContent = title;
+    el.chatMeta.textContent = meta;
+    el.stateBadge.className = "state " + (state || "");
+    el.stateBadge.textContent = stateText || "";
   }
 
-  function showError(message) {
-    el.errorBox.style.display = "flex";
-    el.errorMsg.textContent = message;
+  function notice(message, { retry = true, info = false } = {}) {
+    el.noticeMsg.textContent = message;
+    el.btnRetry.classList.toggle("hidden", !retry);
+    show(info ? "info" : "notice");
   }
 
-  /* ── Show Results ─────────────────────────────────────────── */
-
-  function showResults(data) {
-    el.resultsPanel.style.display = "block";
-
-    el.resultsTitle.textContent = data.title || "Conversation";
-
-    // Show capture method for ChatGPT
-    if (data.method === "dom") {
-      el.statusSubtitle.textContent = "DOM extraction (read from page)";
-    } else if (data.method === "dom-fallback") {
-      el.statusSubtitle.textContent = "DOM fallback extraction";
-    } else if (data.method === "api") {
-      el.statusSubtitle.textContent = "API extraction (backend fetch)";
-    } else if (data.method) {
-      el.statusSubtitle.textContent = `via ${data.method}`;
-    }
-
-    const msgCount = data.messages.length;
-    let toolCount = 0;
-    let wordCount = 0;
-
-    data.messages.forEach((msg) => {
-      wordCount += (msg.content || "").split(/\s+/).filter(Boolean).length;
-      if (msg.tools) toolCount += msg.tools.length;
-    });
-
-    el.statMessages.textContent = msgCount;
-    el.statTools.textContent = toolCount;
-    el.statWords.textContent = wordCount >= 1000 ? (wordCount / 1000).toFixed(1) + "k" : wordCount;
-
-    el.previewContent.style.display = "none";
-    el.btnTogglePreview.textContent = "Show";
-
-    setTimeout(() => {
-      el.resultsPanel.scrollIntoView({ behavior: "smooth", block: "start" });
-    }, 100);
-  }
-
-  /* ── Export ────────────────────────────────────────────────── */
-
-  function exportAs(format) {
-    if (!captureData) {
-      showToast("Nothing to export. Capture first!", "error");
-      return;
-    }
-
-    let content, filename, mimeType;
-
-    switch (format) {
-      case "md":
-        content = MarkdownGenerator.generate(captureData);
-        filename = `${platform}-${sanitizeFilename(captureData.title)}.md`;
-        mimeType = "text/markdown";
-        break;
-      case "compact":
-        content = MarkdownGenerator.generateCompact(captureData);
-        filename = `${platform}-${sanitizeFilename(captureData.title)}-compact.md`;
-        mimeType = "text/markdown";
-        break;
-      case "json":
-        content = MarkdownGenerator.generateJSON(captureData);
-        filename = `${platform}-${sanitizeFilename(captureData.title)}.json`;
-        mimeType = "application/json";
-        break;
-    }
-
-    triggerDownload(content, filename, mimeType);
-  }
-
-  function triggerDownload(content, filename, mimeType) {
-    // TextEncoder-based base64 to handle emoji/unicode safely
-    const bytes = new TextEncoder().encode(content);
-    let binary = "";
-    bytes.forEach(b => binary += String.fromCharCode(b));
-    const base64 = btoa(binary);
-    const dataUrl = "data:" + mimeType + ";charset=utf-8;base64," + base64;
-
-    chrome.downloads.download(
-      { url: dataUrl, filename: filename, saveAs: true },
-      (downloadId) => {
-        if (downloadId) {
-          showToast("Download started!", "success");
-        } else {
-          showToast("Download failed: " + (chrome.runtime.lastError?.message || "unknown"), "error");
-        }
-      }
-    );
-  }
-
-  /* ── Preview ──────────────────────────────────────────────── */
-
-  function togglePreview() {
-    if (!captureData) return;
-    const isVisible = el.previewContent.style.display !== "none";
-
-    if (isVisible) {
-      el.previewContent.style.display = "none";
-      el.btnTogglePreview.textContent = "Show";
-    } else {
-      const md = MarkdownGenerator.generateCompact(captureData);
-      el.previewContent.textContent = md.slice(0, 2500) + (md.length > 2500 ? "\n\n... (truncated)" : "");
-      el.previewContent.style.display = "block";
-      el.btnTogglePreview.textContent = "Hide";
-    }
+  function toast(message, type = "info") {
+    const t = document.createElement("div");
+    t.className = "toast";
+    t.textContent = message;
+    t.style.background = type === "error" ? "#ef4444" : type === "success" ? "#10b981" : "#6366f1";
+    document.body.appendChild(t);
+    setTimeout(() => { t.style.opacity = "0"; setTimeout(() => t.remove(), 300); }, 2200);
   }
 
   /* ── Messaging ────────────────────────────────────────────── */
 
-  function sendToContentScript(action, data) {
+  function sendToContentScript(action) {
     return new Promise((resolve) => {
-      if (!platform) { resolve(null); return; }
-
-      // Map platform to content script target
-      const targetMap = {
-        claude: "content-claude",
-        chatgpt: "content-chatgpt"
-      };
-      const target = targetMap[platform];
-      const message = { target, action, ...data };
-
-      chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-        const tab = tabs[0];
-        if (!tab || !tab.url || !tab.url.startsWith("http")) {
-          resolve(null);
-          return;
-        }
-
-        try {
-          chrome.tabs.sendMessage(tab.id, message, (response) => {
-            void chrome.runtime.lastError;
-            resolve(response || null);
-          });
-        } catch (e) {
-          resolve(null);
-        }
-      });
+      try {
+        chrome.tabs.sendMessage(tabId, { target: PLATFORMS[platform].target, action }, (response) => {
+          void chrome.runtime.lastError;
+          resolve(response || null);
+        });
+      } catch (e) {
+        resolve(null);
+      }
     });
   }
 
-  /* ── Toast ─────────────────────────────────────────────────── */
+  /* ── Flow ─────────────────────────────────────────────────── */
 
-  function showToast(message, type = "info") {
-    const toast = document.createElement("div");
-    toast.className = "toast";
-    toast.textContent = message;
-    toast.style.background =
-      type === "error" ? "#ef4444" :
-      type === "success" ? "#10b981" :
-      type === "warning" ? "#f59e0b" : "#6366f1";
-    document.body.appendChild(toast);
+  async function start() {
+    captureData = null;
+    el.previewBox.classList.add("hidden");
+    el.btnPreview.classList.remove("active");
 
-    setTimeout(() => {
-      toast.style.opacity = "0";
-      setTimeout(() => toast.remove(), 300);
-    }, 2500);
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const url = (tab && tab.url) || "";
+    tabId = tab && tab.id;
+
+    platform = url.includes("claude.ai") ? "claude"
+      : (url.includes("chatgpt.com") || url.includes("chat.openai.com")) ? "chatgpt"
+      : null;
+
+    el.platformIcon.className = "platform-icon " + (platform || "");
+    el.platformIcon.textContent = platform ? PLATFORMS[platform].letter : "·";
+
+    if (!platform) {
+      setCard("No supported chat open", "Open a Claude or ChatGPT conversation", "", "");
+      notice("Context Bridge works on claude.ai and chatgpt.com.\nOpen a conversation there, then click the icon again.", { retry: false, info: true });
+      return;
+    }
+
+    const hasConversation = /\/(c|chat)\/[0-9a-f-]{8,}/i.test(new URL(url).pathname);
+    if (!hasConversation) {
+      setCard("New chat", PLATFORMS[platform].name, "", "");
+      notice("Open an existing conversation to capture it.", { retry: false, info: true });
+      return;
+    }
+
+    await capture();
   }
 
-  /* ── Event Listeners ────────────────────────────────────────── */
+  async function capture() {
+    const name = PLATFORMS[platform].name;
+    setCard("Capturing…", name, "", "");
+    el.loadingText.textContent = `Capturing from ${name}…`;
+    show("loading");
 
-  el.btnCapture.addEventListener("click", captureConversation);
-  el.btnExportMd.addEventListener("click", () => exportAs("md"));
-  el.btnExportCompact.addEventListener("click", () => exportAs("compact"));
-  el.btnExportJson.addEventListener("click", () => exportAs("json"));
-  el.btnTogglePreview.addEventListener("click", togglePreview);
+    let response = await sendToContentScript("scrape");
+    if (!response) {
+      notice(`Couldn't reach the ${name} page.\nRefresh the tab (F5), then try again.`);
+      setCard("Not connected", name, "error", "● Refresh tab");
+      return;
+    }
+    if (!response.ok) {
+      notice(response.error || "Capture failed.");
+      setCard("Capture failed", name, "error", "● Error");
+      return;
+    }
 
-  /* ── Start ──────────────────────────────────────────────────── */
+    captureData = response.data;
+    if (!captureData.platform) captureData.platform = platform;
 
-  init();
+    const msgs = (captureData.messages || []).length;
+    if (msgs === 0) {
+      notice("No messages found in this conversation.\nScroll through the chat so it fully loads, then try again.");
+      setCard(captureData.title || "Untitled", name, "error", "● Empty");
+      return;
+    }
+
+    copyText = stripEmbeddedImages(MarkdownGenerator.generateCompact(captureData));
+
+    el.statMessages.textContent = formatCount(msgs);
+    el.statImages.textContent = formatCount(countImages(captureData));
+    el.statTokens.textContent = "~" + formatCount(Math.ceil(copyText.length / 4));
+
+    setCard(captureData.title || "Untitled conversation", `${name} · captured just now`, "ready", "● Ready");
+    show("ready");
+  }
+
+  /* ── Actions ──────────────────────────────────────────────── */
+
+  async function copyForAI() {
+    if (!copyText) return;
+    try {
+      await navigator.clipboard.writeText(copyText);
+      el.btnCopy.classList.add("done");
+      el.copyLabel.textContent = "✓ Copied — paste it into any AI";
+      setTimeout(() => {
+        el.btnCopy.classList.remove("done");
+        el.copyLabel.textContent = "📋 Copy for another AI";
+      }, 2000);
+    } catch (e) {
+      toast("Copy failed: " + e.message, "error");
+    }
+  }
+
+  function download(format) {
+    if (!captureData) return;
+    const base = `${platform}-${sanitizeFilename(captureData.title)}`;
+    const [content, filename, mime] = format === "json"
+      ? [MarkdownGenerator.generateJSON(captureData), base + ".json", "application/json"]
+      : [MarkdownGenerator.generate(captureData), base + ".md", "text/markdown"];
+
+    const blobUrl = URL.createObjectURL(new Blob([content], { type: mime + ";charset=utf-8" }));
+    chrome.downloads.download({ url: blobUrl, filename, saveAs: true }, (id) => {
+      if (id) toast("Download started", "success");
+      else toast("Download failed: " + (chrome.runtime.lastError?.message || "unknown"), "error");
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+    });
+  }
+
+  function togglePreview() {
+    const open = el.previewBox.classList.toggle("hidden") === false;
+    el.btnPreview.classList.toggle("active", open);
+    if (open) {
+      el.previewBox.textContent = copyText.length > 6000
+        ? copyText.slice(0, 6000) + "\n\n… (preview truncated — the copy includes everything)"
+        : copyText;
+    }
+  }
+
+  el.btnCopy.addEventListener("click", copyForAI);
+  el.btnMd.addEventListener("click", () => download("md"));
+  el.btnJson.addEventListener("click", () => download("json"));
+  el.btnPreview.addEventListener("click", togglePreview);
+  el.btnRetry.addEventListener("click", () => (platform ? capture() : start()));
+
+  start().catch((e) => notice("Something went wrong: " + e.message));
 })();
