@@ -31,9 +31,9 @@
     const title = getConversationTitle();
 
     // Find all message containers
-    const messageElements = document.querySelectorAll(
+    const messageElements = Array.from(document.querySelectorAll(
       '[data-message-author-role="user"], [data-message-author-role="assistant"]'
-    );
+    )).filter(el => !el.closest("nav, aside, [role='navigation']"));
 
     if (messageElements.length === 0) {
       // Try alternative selectors (older ChatGPT versions)
@@ -244,8 +244,18 @@
       ".agent-turn",          // Agent conversation turns
     ];
 
+    // Only search inside the chat area — never the sidebar/nav (chat history,
+    // "New chat", "Library", etc. would otherwise be captured as messages).
+    const chatRoot = document.querySelector("main") || document.querySelector('[role="main"]');
+    if (!chatRoot) {
+      return { title: title || "ChatGPT Conversation", model: "ChatGPT", messages: [],
+        platform: "chatgpt", method: "dom-failed", exportTimestamp: new Date().toISOString(),
+        error: "Could not find the ChatGPT chat area on the page." };
+    }
+
     for (const selector of altSelectors) {
-      const elements = document.querySelectorAll(selector);
+      const elements = Array.from(chatRoot.querySelectorAll(selector))
+        .filter(el => !el.closest("nav, aside, header, [role='navigation']"));
       if (elements.length === 0) continue;
 
       console.log(`[CB] ChatGPT DOM: Fallback selector "${selector}" found ${elements.length} elements`);
@@ -285,9 +295,7 @@
     }
 
     // Fallback 2: Try the main chat area and extract all text
-    const mainArea = document.querySelector("main") ||
-                     document.querySelector('[role="main"]') ||
-                     document.querySelector(".flex-1.overflow-hidden");
+    const mainArea = chatRoot;
 
     if (mainArea) {
       const text = mainArea.innerText || "";
@@ -321,10 +329,33 @@
 
   /* ── API-based Fallback (last resort) ────────────────────── */
 
+  async function fetchFromAPIDirect(convId) {
+    // ChatGPT's backend-api needs an Authorization: Bearer token. Without it
+    // the endpoint answers 404, which is why earlier versions gave up on it.
+    const sessResp = await fetch("/api/auth/session", { credentials: "include" });
+    if (!sessResp.ok) throw new Error(`auth/session returned ${sessResp.status}`);
+    const sess = await sessResp.json();
+    if (!sess || !sess.accessToken) throw new Error("No ChatGPT access token — are you logged in?");
+
+    const headers = { "Accept": "application/json", "Authorization": `Bearer ${sess.accessToken}` };
+    const did = (document.cookie.match(/(?:^|;\s*)oai-did=([^;]+)/) || [])[1];
+    if (did) headers["oai-device-id"] = decodeURIComponent(did);
+
+    const resp = await fetch(`/backend-api/conversation/${convId}`, { credentials: "include", headers });
+    if (!resp.ok) throw new Error(`backend-api returned ${resp.status}`);
+    return resp.json();
+  }
+
   async function fetchFromAPI() {
     const convId = CBCommon.getConversationId();
     if (!convId) {
       throw new Error("No conversation found. Please open a ChatGPT chat first.");
+    }
+
+    try {
+      return await fetchFromAPIDirect(convId);
+    } catch (e) {
+      console.log("[CB] ChatGPT: direct API fetch failed, trying background:", e.message);
     }
 
     console.log(`[CB] ChatGPT: Trying API fallback for ${convId}`);
@@ -363,6 +394,39 @@
       const parent = mapping[id].parent;
       return parent === null || parent === "" || parent === undefined;
     });
+
+    // Preferred: follow the active branch from current_node back to the root
+    if (apiData.current_node && mapping[apiData.current_node]) {
+      const chain = [];
+      let id = apiData.current_node;
+      const seen = new Set();
+      while (id && mapping[id] && !seen.has(id)) {
+        seen.add(id);
+        chain.push(mapping[id]);
+        id = mapping[id].parent;
+      }
+      chain.reverse();
+      for (const node of chain) {
+        const msg = node.message;
+        if (!msg || !msg.content) continue;
+        const role = msg.author?.role;
+        if (role !== "user" && role !== "assistant") continue;
+        if (msg.metadata?.is_visually_hidden_from_conversation) continue;
+        const ct = msg.content.content_type;
+        if (ct && ct !== "text" && ct !== "multimodal_text") continue;
+        const text = (msg.content.parts || [])
+          .map(p => typeof p === "string" ? p : (p && p.text) || "")
+          .filter(Boolean).join("\n\n");
+        if (!text.trim()) continue;
+        messages.push({
+          role,
+          content: text.trim(),
+          timestamp: msg.create_time ? new Date(msg.create_time * 1000).toISOString() : null
+        });
+      }
+      return { title, model, messages, rawNodeCount: Object.keys(mapping).length,
+        platform: "chatgpt", method: "api", exportTimestamp: new Date().toISOString() };
+    }
 
     if (rootIds.length === 0) return { title, model, messages, platform: "chatgpt", method: "api" };
 
@@ -416,7 +480,18 @@
   // DOM first (reliable), API second (may fail with 404)
 
   async function captureConversation() {
-    // Try DOM scraping first
+    // Try the API first: it returns the full conversation (not only what is rendered)
+    try {
+      const apiData = await fetchFromAPI();
+      const parsed = parseAPIResponse(apiData);
+      if (parsed.messages.length > 0) {
+        console.log(`[CB] ChatGPT: API capture succeeded — ${parsed.messages.length} messages`);
+        return parsed;
+      }
+    } catch (apiErr) {
+      console.log("[CB] ChatGPT: API capture failed, falling back to DOM:", apiErr.message);
+    }
+
     const domResult = scrapeFromDOM();
 
     if (domResult.messages && domResult.messages.length >= 2) {
@@ -424,18 +499,6 @@
       return domResult;
     }
 
-    // DOM found 0-1 messages — try API as fallback
-    console.log("[CB] ChatGPT: DOM extraction found insufficient messages, trying API fallback...");
-    try {
-      const apiData = await fetchFromAPI();
-      const parsed = parseAPIResponse(apiData);
-      if (parsed.messages.length >= 2) {
-        console.log(`[CB] ChatGPT: API fallback succeeded — ${parsed.messages.length} messages`);
-        return parsed;
-      }
-    } catch (apiErr) {
-      console.log("[CB] ChatGPT: API fallback also failed:", apiErr.message);
-    }
 
     // If DOM found at least something, return it (even if just 1 message)
     if (domResult.messages && domResult.messages.length > 0) {
