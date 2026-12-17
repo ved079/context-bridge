@@ -569,7 +569,26 @@
     return merged.filter(m => m.content || m.thinking || m.tools);
   }
 
+  // Find the active leaf when the API omits current_node: start at the root
+  // and keep following the newest (last) child.
+  function findActiveLeaf(mapping) {
+    const ids = Object.keys(mapping);
+    let id = ids.find(k => !mapping[k].parent || !mapping[mapping[k].parent]) || ids[0];
+    const seen = new Set();
+    while (id && mapping[id] && !seen.has(id)) {
+      seen.add(id);
+      const kids = (mapping[id].children || []).filter(c => mapping[c]);
+      if (!kids.length) return id;
+      id = kids[kids.length - 1];
+    }
+    return id;
+  }
+
   async function parseAPIResponse(apiData) {
+    console.log("[CB] ChatGPT API keys:", Object.keys(apiData || {}).join(", "));
+    if (apiData && apiData.mapping && !(apiData.current_node && apiData.mapping[apiData.current_node])) {
+      apiData = { ...apiData, current_node: findActiveLeaf(apiData.mapping) };
+    }
     if (apiData.current_node && apiData.mapping && apiData.mapping[apiData.current_node]) {
       return {
         title: apiData.title || "Untitled Conversation",
@@ -718,5 +737,5 @@
     }
   });
 
-  console.log("[Context Bridge v4.0.4] ChatGPT scraper loaded (DOM-first mode).");
+  console.log("[Context Bridge v5.1] ChatGPT scraper loaded (API-first, images + cleanup).");
 })();
