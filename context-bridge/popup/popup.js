@@ -1,7 +1,7 @@
 /**
  * Context Bridge — Popup Controller (v4)
- * Flow: Detect platform (Claude / ChatGPT / Z.ai) → Capture → Export
- * Supports: Claude, ChatGPT, Z.ai via internal API scraping.
+ * Flow: Detect platform (Claude / ChatGPT) → Capture → Export
+ * Supports: Claude and ChatGPT via internal API scraping.
  */
 
 (() => {
@@ -35,7 +35,7 @@
     errorMsg: $("errorMsg")
   };
 
-  let platform = null;      // "claude" | "chatgpt" | "zai"
+  let platform = null;      // "claude" | "chatgpt"
   let captureData = null;  // last captured conversation data
 
   // Local helpers (popup can't access content script globals like CBCommon)
@@ -56,22 +56,20 @@
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
 
       if (!tab || !tab.url || !tab.url.startsWith("http")) {
-        setStatus("error", "No page detected", "Navigate to Claude, ChatGPT or Z.ai");
+        setStatus("error", "No page detected", "Navigate to Claude or ChatGPT");
         return;
       }
 
       const url = tab.url;
-      const platformNames = { claude: "Claude", chatgpt: "ChatGPT", zai: "Z.ai" };
+      const platformNames = { claude: "Claude", chatgpt: "ChatGPT" };
 
       if (url.includes("claude.ai")) {
         platform = "claude";
       } else if (url.includes("chatgpt.com") || url.includes("chat.openai.com")) {
         platform = "chatgpt";
-      } else if (url.includes("z.ai")) {
-        platform = "zai";
       } else {
         platform = null;
-        setStatus("error", "Not supported", "Navigate to Claude, ChatGPT or Z.ai");
+        setStatus("error", "Not supported", "Navigate to Claude or ChatGPT");
         return;
       }
 
@@ -119,17 +117,15 @@
   async function captureConversation() {
     if (!platform) return;
 
-    const platformNames = { claude: "Claude", chatgpt: "ChatGPT", zai: "Z.ai" };
+    const platformNames = { claude: "Claude", chatgpt: "ChatGPT" };
 
     el.btnCapture.classList.add("loading");
     el.btnCapture.disabled = true;
     el.captureText.textContent = "Fetching...";
     el.loadingOverlay.style.display = "flex";
     el.loadingText.textContent = platform === "chatgpt"
-      ? "Reading page content..."
-      : platform === "zai"
-        ? "Contacting Z.ai API..."
-        : `Contacting Claude API...`;
+      ? "Contacting ChatGPT API..."
+      : `Contacting Claude API...`;
     el.errorBox.style.display = "none";
     el.resultsPanel.style.display = "none";
 
@@ -149,7 +145,7 @@
       if (response.ok && response.data) {
         captureData = response.data;
 
-        // If 0 messages but has debug info (Z.ai structure mismatch), show diagnostic
+        // If 0 messages but has debug info (API structure mismatch), show diagnostic
         if (response.data.messages.length === 0 && response.data.debugInfo) {
           showResults(response.data);
           showToast("Captured 0 messages — check console (F12) for debug info", "warning");
@@ -303,8 +299,7 @@
       // Map platform to content script target
       const targetMap = {
         claude: "content-claude",
-        chatgpt: "content-chatgpt",
-        zai: "content-zai"
+        chatgpt: "content-chatgpt"
       };
       const target = targetMap[platform];
       const message = { target, action, ...data };

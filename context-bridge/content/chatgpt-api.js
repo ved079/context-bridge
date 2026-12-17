@@ -419,26 +419,9 @@
     return null;
   }
 
-  // Download an image and re-encode it as a compact data URI (max 1280px),
-  // so the exported Markdown stays self-contained after signed URLs expire.
   async function imageToDataUri(url) {
     const sameOrigin = url.startsWith("/") || url.startsWith(location.origin);
-    const r = await fetch(url, sameOrigin ? { credentials: "include", headers: await apiHeaders() } : {});
-    if (!r.ok) throw new Error(`image fetch ${r.status}`);
-    const blob = await r.blob();
-    const bmp = await createImageBitmap(blob);
-    const MAX = 1280;
-    const scale = Math.min(1, MAX / Math.max(bmp.width, bmp.height));
-    const w = Math.round(bmp.width * scale), h = Math.round(bmp.height * scale);
-    const canvas = new OffscreenCanvas(w, h);
-    canvas.getContext("2d").drawImage(bmp, 0, 0, w, h);
-    const out = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.85 });
-    return await new Promise((res, rej) => {
-      const fr = new FileReader();
-      fr.onload = () => res(fr.result);
-      fr.onerror = rej;
-      fr.readAsDataURL(out);
-    });
+    return CBCommon.imageToDataUri(url, sameOrigin ? { credentials: "include", headers: await apiHeaders() } : {});
   }
 
   async function renderImage(part, convId, label) {

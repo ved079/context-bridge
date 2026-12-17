@@ -11,7 +11,7 @@ const CBCommon = (() => {
   function getConversationId() {
     const path = window.location.pathname;
 
-    // Method 1: UUID pattern (Claude, ChatGPT, Z.ai)
+    // Method 1: UUID pattern (Claude, ChatGPT)
     const uuidMatch = path.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
     if (uuidMatch) return uuidMatch[1];
 
@@ -26,8 +26,29 @@ const CBCommon = (() => {
     const host = window.location.hostname;
     if (host.includes("claude.ai")) return "claude";
     if (host.includes("chatgpt.com") || host.includes("chat.openai.com") || host.includes("openai.com")) return "chatgpt";
-    if (host.includes("z.ai")) return "zai";
     return null;
+  }
+
+  /* ── Images: download and embed as a compact data URI ────── */
+  // Re-encodes to JPEG (max 1280px) so exported Markdown stays self-contained
+  // and reasonably small, even after the platform's signed URLs expire.
+  async function imageToDataUri(url, fetchOptions) {
+    const r = await fetch(url, fetchOptions || { credentials: "include" });
+    if (!r.ok) throw new Error(`image fetch ${r.status}`);
+    const blob = await r.blob();
+    const bmp = await createImageBitmap(blob);
+    const MAX = 1280;
+    const scale = Math.min(1, MAX / Math.max(bmp.width, bmp.height));
+    const w = Math.round(bmp.width * scale), h = Math.round(bmp.height * scale);
+    const canvas = new OffscreenCanvas(w, h);
+    canvas.getContext("2d").drawImage(bmp, 0, 0, w, h);
+    const out = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.85 });
+    return await new Promise((res, rej) => {
+      const fr = new FileReader();
+      fr.onload = () => res(fr.result);
+      fr.onerror = rej;
+      fr.readAsDataURL(out);
+    });
   }
 
   function isChatPage() {
@@ -124,6 +145,7 @@ const CBCommon = (() => {
   /* ── Public API ──────────────────────────────────────────── */
 
   return {
+    imageToDataUri,
     getConversationId,
     getPlatform,
     isChatPage,

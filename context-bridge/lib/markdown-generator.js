@@ -2,7 +2,7 @@
  * Context Bridge — Markdown Generator (v4)
  * Converts API-fetched conversation data into clean exports.
  *
- * Supports: Claude, ChatGPT, Z.ai
+ * Supports: Claude, ChatGPT
  *
  * Key principle: TEXT content and TOOL calls are SEPARATED.
  * - `content` = only what the AI said to the user (text blocks)
@@ -230,12 +230,10 @@ const MarkdownGenerator = (() => {
   }
 
   function formatPlatform(model, platform) {
-    if (platform === "zai") return "Z.ai (Zhipu AI)";
     if (model && model.toLowerCase().includes("claude")) return "Claude (Anthropic)";
     if (model && (model.toLowerCase().includes("gpt") || model.toLowerCase().includes("o1") || model.toLowerCase().includes("o3"))) return "ChatGPT (OpenAI)";
     if (platform === "claude") return "Claude (Anthropic)";
     if (platform === "chatgpt") return "ChatGPT (OpenAI)";
-    if (model && model.toLowerCase().includes("glm")) return "Z.ai (Zhipu AI)";
     return model || "Unknown";
   }
 
@@ -330,7 +328,7 @@ const MarkdownGenerator = (() => {
   <a href="https://github.com/ved079/context-bridge/stargazers"><img src="https://img.shields.io/github/stars/ved079/context-bridge?style=social" alt="Stars"/></a>
 </p>
 
-*Exported by Context Bridge v5 (Claude, ChatGPT & Z.ai)*`;
+*Exported by Context Bridge v5 (Claude & ChatGPT)*`;
 
   const FOOTER_COMPACT = `---
 *Captured with [Context Bridge](https://github.com/ved079/context-bridge) — give it a star on GitHub!*`;

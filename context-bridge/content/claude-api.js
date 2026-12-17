@@ -92,6 +92,39 @@
 
   /* ── Fetch Conversation ─────────────────────────────────── */
 
+  let currentOrgId = null;
+
+  // Images found while parsing; resolved to data URIs after parsing.
+  let pendingImages = [];
+
+  function imageUrlFor(f) {
+    const u = f.preview_asset?.url || f.preview_url || f.thumbnail_asset?.url || f.thumbnail_url;
+    if (u) return u;
+    const id = f.file_uuid || f.uuid || f.id;
+    return id && currentOrgId ? `/api/${currentOrgId}/files/${id}/preview` : null;
+  }
+
+  function isImageFile(f) {
+    return f.file_kind === "image" || /^image\//.test(f.file_type || f.mime_type || "") ||
+           /\.(png|jpe?g|gif|webp|heic|bmp)$/i.test(f.file_name || "");
+  }
+
+  async function resolvePendingImages(parsed) {
+    const done = await Promise.all(pendingImages.map(async (img) => {
+      try {
+        return `![${img.name}](${await CBCommon.imageToDataUri(img.url)})`;
+      } catch (e) {
+        console.log("[CB] Claude image fetch failed:", img.name, e.message);
+        return `🖼️ **${img.name}** *(image could not be downloaded)*`;
+      }
+    }));
+    for (const m of parsed.messages || []) {
+      if (m.content) m.content = m.content.replace(/\{\{CBIMG:(\d+)\}\}/g, (_, i) => done[+i]);
+    }
+    pendingImages = [];
+    return parsed;
+  }
+
   async function fetchConversation() {
     const convId = CBCommon.getConversationId();
     if (!convId) {
@@ -99,6 +132,7 @@
     }
 
     const orgId = await getOrgId();
+    currentOrgId = orgId;
     if (!orgId) {
       throw new Error(
         "Could not detect your Claude organization ID.\n" +
@@ -180,9 +214,20 @@
 
       // ── 2. Extract files from msg.files (Claude Code tool-generated files) ──
       // Claude Code's tool outputs appear here with: { success, file_name, path, size_bytes, ... }
-      if (Array.isArray(msg.files) && msg.files.length > 0) {
-        for (const f of msg.files) {
-          if (f.file_name) {
+      const msgFiles = [...(msg.files_v2 || []), ...(msg.files || [])];
+      const seenFiles = new Set();
+      let hasImageFiles = false;
+      if (msgFiles.length > 0) {
+        for (const f of msgFiles) {
+          const fid = f.file_uuid || f.uuid || f.id || f.file_name;
+          if (fid && seenFiles.has(fid)) continue;
+          if (fid) seenFiles.add(fid);
+          const imgUrl = isImageFile(f) ? imageUrlFor(f) : null;
+          if (imgUrl) {
+            hasImageFiles = true;
+            textParts.push(`{{CBIMG:${pendingImages.length}}}`);
+            pendingImages.push({ url: imgUrl, name: f.file_name || "Image" });
+          } else if (f.file_name) {
             const sizeNote = f.size_bytes ? ` (${(f.size_bytes / 1024).toFixed(1)} KB)` : "";
             textParts.push(`📎 **${f.file_name}**${sizeNote}`);
           }
@@ -235,6 +280,11 @@
             case "document":
             case "file":
             case "image":
+              // Images already embedded from msg.files — skip the nameless duplicate block
+              if (hasImageFiles && (block.type === "image" ||
+                  !(block.file_name || block.name || block.title || block.source?.file_name || block.source?.name))) {
+                break;
+              }
               // File uploads — user attached a file to the conversation.
               // When multiple files are uploaded, each arrives as its own block.
               // Claude API wraps uploaded files in a source object with varying types:
@@ -434,7 +484,10 @@
       case "scrape":
         fetchConversation()
           .then(apiData => {
-            const parsed = parseConversation(apiData);
+            pendingImages = [];
+            return resolvePendingImages(parseConversation(apiData));
+          })
+          .then(parsed => {
             sendResponse({ ok: true, data: parsed });
           })
           .catch(err => {

@@ -3,7 +3,6 @@
  * 
  * Responsibilities:
  * 1. Fetch ChatGPT conversations (bypasses page-level Service Worker interception)
- * 2. Extract Z.ai token via chrome.scripting (MAIN world localStorage access)
  * 3. Route messages between popup ↔ content scripts
  */
 
@@ -28,35 +27,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: false, error: err.message });
       });
 
-    return true; // async
-  }
-
-  /* ═══════════════════════════════════════════════════════════════
-     2. Z.AI TOKEN — Extract from page localStorage via MAIN world
-     ═══════════════════════════════════════════════════════════════ */
-
-  if (msg.action === "getZaiToken") {
-    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      const tab = tabs[0];
-      if (!tab || !tab.url || !tab.url.includes("z.ai")) {
-        sendResponse({ token: null });
-        return;
-      }
-      chrome.scripting.executeScript({
-        target: { tabId: tab.id },
-        world: "MAIN",
-        func: () => {
-          try { return localStorage.getItem('token'); }
-          catch(e) { return null; }
-        }
-      }).then((results) => {
-        const token = results && results[0] && results[0].result;
-        sendResponse({ token: token || null });
-      }).catch((err) => {
-        console.error("[CB] scripting.executeScript failed:", err);
-        sendResponse({ token: null });
-      });
-    });
     return true; // async
   }
 
@@ -101,8 +71,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       target = "content-claude";
     } else if (tab.url.includes("chatgpt.com") || tab.url.includes("chat.openai.com")) {
       target = "content-chatgpt";
-    } else if (tab.url.includes("z.ai")) {
-      target = "content-zai";
     } else {
       sendResponse({ error: "Not a supported AI chat page" });
       return;
