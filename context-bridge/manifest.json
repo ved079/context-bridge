@@ -2,19 +2,19 @@
   "manifest_version": 3,
   "name": "Context Bridge",
   "version": "4.0.6",
-  "description": "Capture AI conversations from Claude, ChatGPT & Z.ai via internal APIs — clean exports in Markdown and JSON.",
+  "description": "Capture AI conversations from Claude & ChatGPT via internal APIs — clean exports in Markdown and JSON.",
   "permissions": [
     "storage",
     "activeTab",
     "downloads",
     "scripting",
-    "cookies"
+    "cookies",
+    "unlimitedStorage"
   ],
   "host_permissions": [
     "https://claude.ai/*",
     "https://chatgpt.com/*",
-    "https://chat.openai.com/*",
-    "https://chat.z.ai/*"
+    "https://chat.openai.com/*"
   ],
   "action": {
     "default_popup": "popup/popup.html",
@@ -41,11 +41,6 @@
     {
       "matches": ["https://chatgpt.com/*", "https://chat.openai.com/*"],
       "js": ["content/common.js", "content/chatgpt-api.js"],
-      "run_at": "document_idle"
-    },
-    {
-      "matches": ["https://chat.z.ai/*"],
-      "js": ["content/common.js", "content/zai-api.js"],
       "run_at": "document_idle"
     }
   ]

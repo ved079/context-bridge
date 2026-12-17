@@ -1,7 +1,7 @@
 <br/>
 <p align="center">
   <img src="https://img.shields.io/badge/Chrome_Extension-Manifest_V3-4285f4?logo=googlechrome&logoColor=white" alt="Manifest V3"/>
-  <img src="https://img.shields.io/badge/Platforms-Claude%20%7C%20ChatGPT%20%7C%20Z.ai-181717?style=flat" alt="Platforms"/>
+  <img src="https://img.shields.io/badge/Platforms-Claude%20%7C%20ChatGPT-181717?style=flat" alt="Platforms"/>
   <img src="https://img.shields.io/badge/Exports-Markdown%20%7C%20JSON-181717?style=flat" alt="Exports"/>
   <a href="https://github.com/ved079/context-bridge/stargazers"><img src="https://img.shields.io/github/stars/ved079/context-bridge?style=social" alt="Stars"/></a>
 </p>
@@ -11,7 +11,7 @@
 <p align="center">
   <strong>Capture your AI conversations. Switch agents. Never lose context.</strong><br/>
   <br/>
-  One-click export of full Claude, ChatGPT, and Z.ai conversations<br/>
+  One-click export of full Claude and ChatGPT conversations<br/>
   as clean Markdown or JSON. No accounts, no servers, no bullshit.
 </p>
 
@@ -81,7 +81,7 @@ context-bridge-main/
 
 ## 🚀 How to Use
 
-1. **Open a conversation** on Claude, ChatGPT, or Z.ai
+1. **Open a conversation** on Claude or ChatGPT
 2. **Click the extension icon** in your toolbar
 3. **Click "Capture Conversation"**
 4. **Export** as Markdown (full or compact) or JSON
@@ -96,7 +96,6 @@ That's it. Three buttons. No setup. No configuration.
 |----------|-----|--------|--------|
 | **Claude** | claude.ai/chat/`{id}` | Internal API (`/api/organizations/...`) | ✅ Working |
 | **ChatGPT** | chatgpt.com/c/`{id}` | DOM extraction (API is dead) | ✅ Working |
-| **Z.ai** | chat.z.ai/c/`{id}` | Internal API (`/api/v1/chats/...`) | ✅ Working |
 
 All three platforms require you to be **logged in**. The extension uses your existing session — no extra accounts or API keys needed.
 
@@ -143,7 +142,7 @@ The modern approach:
 
 <br/>
 <p align="center">
-  <em>Exported by Context Bridge v4 (Claude, ChatGPT & Z.ai)</em>
+  <em>Exported by Context Bridge v4 (Claude & ChatGPT)</em>
 </p>
 ```
 
@@ -152,7 +151,7 @@ The modern approach:
 ## 🏗 How It Works
 
 ```
-[claude.ai / chatgpt.com / chat.z.ai]
+[claude.ai / chatgpt.com]
             │
             ▼
 [Content Script] ── reads DOM or calls internal API ──▶ [Raw conversation data]
@@ -163,7 +162,6 @@ The modern approach:
 
 - **Claude**: Fetches structured conversation data via Claude's internal REST API. Gets text, tool calls, code — everything.
 - **ChatGPT**: ChatGPT locked down their API (returns 404). So we read the DOM directly — message elements, code blocks, tables, lists. Works perfectly.
-- **Z.ai**: Fetches via Open WebUI's internal API. All messages extracted and sorted by timestamp.
 
 **No external servers. No API keys. No data leaves your browser.**
 
@@ -180,7 +178,6 @@ context-bridge-v4/
 │   ├── common.js              # Platform detection, conversation ID extraction
 │   ├── claude-api.js          # Claude API scraper
 │   ├── chatgpt-api.js         # ChatGPT DOM extractor
-│   └── zai-api.js             # Z.ai API scraper
 ├── lib/
 │   └── markdown-generator.js  # Full / Compact / JSON export formats
 ├── popup/
@@ -209,7 +206,7 @@ context-bridge-v4/
 - You must be **logged in** to the AI platform you're trying to capture from
 - The extension needs to be loaded from the **`context-bridge-v4`** folder specifically (not the repo root)
 - Works on **Chrome, Brave, Edge, Arc, and any Chromium-based browser**
-- Claude and Z.ai use API scraping (fast, structured). ChatGPT uses DOM reading (also fast, equally accurate)
+- Claude and ChatGPT both use API scraping (fast, structured, includes images). ChatGPT falls back to reading the page if the API is unavailable
 
 ---
 
